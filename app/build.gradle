@@ -1,0 +1,35 @@
+plugins { id 'com.android.application' }
+
+// Signing details live in signing.properties, which is never committed.
+def signing = new Properties()
+def signingFile = rootProject.file('signing.properties')
+if (signingFile.exists()) signingFile.withInputStream { signing.load(it) }
+
+android {
+    namespace 'com.bine.faceunlock'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'com.bine.faceunlock'
+        minSdk 23
+        targetSdk 33
+        versionCode 1
+        versionName '1.0'
+    }
+    buildFeatures { buildConfig true }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+    androidResources { noCompress 'onnx' }
+    signingConfigs {
+        release {
+            if (signingFile.exists()) {
+                storeFile file(signing['storeFile']); storePassword signing['storePassword']
+                keyAlias signing['keyAlias']; keyPassword signing['storePassword']
+            }
+        }
+    }
+    buildTypes {
+        release { signingConfig signingFile.exists() ? signingConfigs.release : signingConfigs.debug }
+    }
+    splits { abi { enable true; reset(); include 'armeabi-v7a', 'arm64-v8a', 'x86_64'; universalApk false } }
+    lint { checkReleaseBuilds false }
+}
+dependencies { implementation 'org.opencv:opencv:4.12.0' }

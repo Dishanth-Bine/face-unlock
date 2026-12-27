@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="service_about">Shows the Face Unlock lock screen on top of everything when the screen turns off. It only sees which app is in front, so it can lock again after a phone call. It cannot read what is on your screen, and the app has no internet access.</string>
+    <style name="App" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:statusBarColor">@android:color/black</item>
+        <item name="android:navigationBarColor">@android:color/black</item>
+        <item name="android:colorAccent">#34C759</item>
+    </style>
+</resources>
