@@ -22,15 +22,17 @@ import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 
 /** Setup and settings. */
 public final class MainActivity extends Activity {
-    private static final int WALLPAPER = 1, CAMERA = 2;
+    private static final int WALLPAPER = 1, CAMERA = 2, MIC = 3;
     private Store store;
     private LinearLayout list;
     private float d;
+    private boolean authed;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -45,7 +47,42 @@ public final class MainActivity extends Activity {
         setContentView(sv);
     }
 
-    @Override protected void onResume() { super.onResume(); draw(); }
+    @Override protected void onResume() {
+        super.onResume();
+        if (!authed) { gate(); return; }
+        draw();
+    }
+
+    /** The whole settings screen (and the intruder photos) sit behind a password you set on first launch. */
+    private void gate() {
+        if (!store.hasAppPass()) {
+            askText("Set a password to open this app", a -> {
+                if (a.length() < 4) { toast("Use at least 4 characters"); gate(); return; }
+                askText("Type it again", b -> {
+                    if (a.equals(b)) { store.setAppPass(a); authed = true; draw(); }
+                    else { toast("They were different. Try again"); gate(); }
+                });
+            });
+        } else {
+            askText("Enter app password", a -> {
+                if (store.tryAppPass(a)) { authed = true; draw(); }
+                else { toast("Wrong password"); finish(); }
+            });
+        }
+    }
+
+    private interface Txt { void got(String s); }
+
+    private void askText(String title, Txt then) {
+        EditText e = new EditText(this);
+        e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        e.setGravity(Gravity.CENTER);
+        AlertDialog dlg = new AlertDialog.Builder(this).setTitle(title).setView(e).setCancelable(false)
+                .setPositiveButton("OK", (a, b) -> then.got(e.getText().toString()))
+                .setNegativeButton("Close", (a, b) -> finish()).create();
+        dlg.show();
+        e.requestFocus();
+    }
 
     private boolean cameraOk() { return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED; }
 
@@ -97,6 +134,51 @@ public final class MainActivity extends Activity {
             if (LockService.running != null) LockService.running.faceChanged();
             draw();
         }));
+
+        head("Phone security");
+        toggle("Catch intruders", store.watchOn(), store::setWatch);
+        list.addView(label("Saves a photo of anyone whose face isn't recognised, or who types a wrong passcode. The photos stay on this phone, behind this app's password \u2014 nothing is sent anywhere.", 14, 0xFFAEAEB2));
+        File[] shots = store.intruderDir().listFiles();
+        int n = shots == null ? 0 : shots.length;
+        row("Intruder photos", n == 0 ? "No photos yet" : n + " saved \u2014 tap to view", false,
+                () -> startActivity(new Intent(this, IntrudersActivity.class)));
+
+        boolean recRunning = store.recOn() && SecurityService.running != null;
+        toggle("Security microphone (24/7)", recRunning, on -> {
+            if (on) {
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MIC);
+                    return;
+                }
+                store.setRec(true);
+                Intent svc = new Intent(this, SecurityService.class);
+                if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(svc); else startService(svc);
+            } else {
+                store.setRec(false);
+                stopService(new Intent(this, SecurityService.class));
+            }
+            list.post(this::draw);
+        });
+        boolean camRunning = store.camOn() && CameraService.running != null;
+        toggle("Security camera (front, records to Pi)", camRunning, on -> {
+            if (on) {
+                if (!cameraOk()) { askCamera(); return; }
+                store.setCam(true);
+                Intent svc = new Intent(this, CameraService.class);
+                if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(svc); else startService(svc);
+            } else {
+                store.setCam(false);
+                stopService(new Intent(this, CameraService.class));
+            }
+            list.post(this::draw);
+        });
+        if (store.recOn() || store.camOn()) {
+            String ip = wifiIp();
+            String host = ip == null ? "this phone" : ip;
+            StringBuilder sb = new StringBuilder("Nothing is kept on the phone. Your Pi finds it automatically and records \u2014 watch everything at your Pi viewer (http://192.168.0.250:8791).\n\nPhone address: " + host);
+            if (store.camOn()) sb.append("\n\nCamera records the FRONT to your Pi. In Live you can flip to the back camera (live only). Front pauses for a few seconds while face unlock scans, then resumes.");
+            list.addView(label(sb.toString(), 14, 0xFFAEAEB2));
+        }
 
         head("Please read");
         list.addView(label("This is less safe than a real iPhone Face ID. An iPhone measures your face in 3D. This app only has a normal camera, so a good photo or video of you, or someone who looks a lot like you, may open it.\n\n"
@@ -160,9 +242,27 @@ public final class MainActivity extends Activity {
     private void askCamera() { requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA); }
 
     @Override public void onRequestPermissionsResult(int code, String[] p, int[] r) {
+        if (code == MIC) {
+            if (r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED) {
+                store.setRec(true);
+                Intent svc = new Intent(this, SecurityService.class);
+                if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(svc); else startService(svc);
+            } else { toast("Microphone not allowed"); }
+            draw();
+            return;
+        }
         if (!cameraOk() && !shouldShowRequestPermissionRationale(Manifest.permission.CAMERA))
             startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
         draw();
+    }
+
+    private String wifiIp() {
+        try {
+            android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+            int ip = wm.getConnectionInfo().getIpAddress();
+            if (ip == 0) return null;
+            return (ip & 0xff) + "." + ((ip >> 8) & 0xff) + "." + ((ip >> 16) & 0xff) + "." + ((ip >> 24) & 0xff);
+        } catch (Exception e) { return null; }
     }
 
     // ---- passcode ----

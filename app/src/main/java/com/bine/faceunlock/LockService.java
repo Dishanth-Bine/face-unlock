@@ -26,13 +26,20 @@ import android.view.View;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import java.io.File;
+import java.io.FileOutputStream;
+import java.text.SimpleDateFormat;
+import java.util.Arrays;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.opencv.core.Mat;
+import org.opencv.core.MatOfByte;
+import org.opencv.imgcodecs.Imgcodecs;
 
 /** Puts the lock screen over everything when the screen turns off, and takes it away for the right face or passcode. */
 public final class LockService extends AccessibilityService implements LockView.Actions, FaceCamera.Frames {
@@ -58,6 +65,10 @@ public final class LockService extends AccessibilityService implements LockView.
     private volatile boolean strangerSeen;
     private int goodFrames;
     private TestFrames test;
+    /** Latest unrecognized-face frame as JPEG, saved if the attempt fails. One save per wake. */
+    private volatile byte[] lastShot;
+    private long shotAt;
+    private boolean shotSaved;
 
     /** Lock is lifted for a phone call or the emergency dialer; anything else in front locks again. */
     private enum Pass { NONE, CALL, EMERGENCY }
@@ -162,6 +173,7 @@ public final class LockService extends AccessibilityService implements LockView.
     }
 
     private void wake() {
+        lastShot = null; shotSaved = false;   // each pick-up of the phone gets one intruder photo at most
         callPassUsed = callPassUsed && inCall();
         callSince = 0;
         main.removeCallbacks(callWatch);
@@ -202,6 +214,7 @@ public final class LockService extends AccessibilityService implements LockView.
             try { FaceEngine.get(this); } catch (Throwable e) { Log.e(TAG, "engine", e); main.post(() -> scanEnded("Face scan does not work on this phone")); return; }
             main.post(() -> {
                 if (camera != null || !locked || unlocked || !power.isInteractive()) return;
+                CameraService.faceUnlockBusy = true;   // make the security cam release the front camera
                 camera = new FaceCamera(this);
                 main.postDelayed(scanTimeout, SCAN_MS);
             });
@@ -209,9 +222,38 @@ public final class LockService extends AccessibilityService implements LockView.
     }
 
     private final Runnable scanTimeout = () -> {
-        if (strangerSeen && ++faceFails >= MAX_FACE_FAILS) passcodeOnly = true;
+        if (strangerSeen) {
+            saveIntruder("face");
+            if (++faceFails >= MAX_FACE_FAILS) passcodeOnly = true;
+        }
         scanEnded(passcodeOnly ? "Swipe up to enter passcode" : "Tap to scan again");
     };
+
+    /** Save the last unrecognized face as an intruder photo (at most once per pick-up). Local only. */
+    private void saveIntruder(String reason) {
+        if (!store.watchOn() || shotSaved) return;
+        final byte[] data = lastShot;
+        if (data == null) return;
+        shotSaved = true;
+        worker.execute(() -> {
+            try {
+                String name = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + "_" + reason + ".jpg";
+                try (FileOutputStream o = new FileOutputStream(new File(store.intruderDir(), name))) { o.write(data); }
+                File[] fs = store.intruderDir().listFiles();
+                if (fs != null && fs.length > 200) {
+                    Arrays.sort(fs, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+                    for (int i = 0; i < fs.length - 200; i++) fs[i].delete();
+                }
+            } catch (Exception e) { Log.w(TAG, "save intruder", e); }
+        });
+    }
+
+    private byte[] encodeJpeg(Mat bgr) {
+        MatOfByte buf = new MatOfByte();
+        try { Imgcodecs.imencode(".jpg", bgr, buf); return buf.toArray(); }
+        catch (Throwable e) { Log.w(TAG, "jpeg", e); return null; }
+        finally { buf.release(); }
+    }
 
     private void scanEnded(String hint) {
         stopScan();
@@ -231,6 +273,7 @@ public final class LockService extends AccessibilityService implements LockView.
         FaceCamera c = camera;
         camera = null;
         if (c != null) c.stop();
+        CameraService.faceUnlockBusy = false;   // let the security cam take the front camera back
     }
 
     @Override public void onFrame(Mat bgr) {
@@ -246,6 +289,11 @@ public final class LockService extends AccessibilityService implements LockView.
                 // Big enough to be the person holding the phone, and looking roughly at it.
                 boolean usable = f != null && f.size > .18f && Math.abs(f.yaw) < .40f;
                 if (BuildConfig.DEBUG) Log.d(TAG, "score=" + score + " usable=" + usable + " ms=" + (SystemClock.elapsedRealtime() - t));
+                // A real face that isn't yours: keep the latest shot, saved only if the attempt fails.
+                if (usable && score < FaceEngine.MATCH && store.watchOn()) {
+                    long now = SystemClock.elapsedRealtime();
+                    if (now - shotAt > 800) { byte[] j = encodeJpeg(copy); if (j != null) { lastShot = j; shotAt = now; } }
+                }
                 main.post(() -> {
                     if (camera != from) return; // that scan is already over
                     if (usable && score >= FaceEngine.MATCH) {
@@ -289,6 +337,7 @@ public final class LockService extends AccessibilityService implements LockView.
             view.showUnlocked();
             view.slideAway();
         } else {
+            saveIntruder("pin");
             view.wrongPasscode();
             buzz(120);
             main.removeCallbacks(tick);

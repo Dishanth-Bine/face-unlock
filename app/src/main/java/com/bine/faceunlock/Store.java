@@ -76,6 +76,52 @@ final class Store {
         return false;
     }
 
+    // ---- app-open password (separate from the 6-digit unlock passcode) ----
+    boolean hasAppPass() { return p.contains("appHash"); }
+
+    void setAppPass(String pw) {
+        try {
+            byte[] salt = new byte[16];
+            new SecureRandom().nextBytes(salt);
+            p.edit().putString("appSalt", b64(salt)).putString("appHash", b64(hash(pw, salt))).commit();
+        } catch (Exception e) { throw new IllegalStateException(e); }
+    }
+
+    boolean tryAppPass(String pw) {
+        try {
+            return hasAppPass() && MessageDigest.isEqual(un64(p.getString("appHash", "")), hash(pw, un64(p.getString("appSalt", ""))));
+        } catch (Exception e) { Log.e("FaceUnlock", "app pass check", e); return false; }
+    }
+
+    // ---- intruder capture (photo saved when someone fails to unlock) ----
+    boolean watchOn() { return p.getBoolean("watch", true); }
+    void setWatch(boolean v) { p.edit().putBoolean("watch", v).commit(); }
+
+    // ---- security recorder (streams to the laptop/Pi; nothing kept on the phone) ----
+    boolean recOn() { return p.getBoolean("rec", false); }
+    void setRec(boolean v) { p.edit().putBoolean("rec", v).commit(); }
+    boolean camOn() { return p.getBoolean("cam", false); }
+    void setCam(boolean v) { p.edit().putBoolean("cam", v).commit(); }
+
+    /** A random key the laptop must present to pull the stream. Made once, kept on the phone. */
+    String streamKey() {
+        String k = p.getString("skey", null);
+        if (k == null) {
+            byte[] r = new byte[9];
+            new SecureRandom().nextBytes(r);
+            k = b64(r).replaceAll("[^A-Za-z0-9]", "").toLowerCase();
+            if (k.length() > 10) k = k.substring(0, 10);
+            p.edit().putString("skey", k).commit();
+        }
+        return k;
+    }
+
+    File intruderDir() {
+        File d = new File(c.getFilesDir(), "intruders");
+        if (!d.exists()) d.mkdirs();
+        return d;
+    }
+
     // ---- face ----
     private static SecretKey key() throws Exception {
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");

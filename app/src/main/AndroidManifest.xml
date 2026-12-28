@@ -1,8 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- No INTERNET permission on purpose: face data can never leave the phone. -->
+    <!-- Face data never leaves the phone (Keystore-encrypted, never sent). INTERNET is only so the
+         security mic can serve a live stream on your local network for your laptop to record. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-feature android:name="android.hardware.camera.front" />
     <queries>
         <intent><action android:name="android.intent.action.DIAL" /></intent>
@@ -17,6 +26,11 @@
             </intent-filter>
         </activity>
         <activity android:name=".EnrollActivity" android:exported="false" android:screenOrientation="portrait" />
+        <activity android:name=".IntrudersActivity" android:exported="false" android:screenOrientation="portrait" />
+        <service android:name=".SecurityService" android:exported="false"
+            android:foregroundServiceType="microphone" />
+        <service android:name=".CameraService" android:exported="false"
+            android:foregroundServiceType="camera" />
         <service android:name=".LockService" android:exported="false" android:label="Face Unlock"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
